@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>活動簽到｜掃描活動 QR Code</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f4;color:#173e2e;font:16px/1.65 system-ui,-apple-system,"Noto Sans TC",sans-serif;padding:24px 18px;min-height:100vh}
+main{max-width:440px;margin:26px auto;background:#fff;border:1px solid #dce7df;border-radius:24px;padding:30px 24px;box-shadow:0 10px 34px #173e2e0b}
+header{font-size:13px;color:#54776a;font-weight:700;letter-spacing:.08em}h1{font-size:29px;line-height:1.2;margin:14px 0 20px}.scanner{display:grid;place-items:center;width:124px;height:124px;margin:24px auto;background:#e7f3ec;border-radius:26px}.scanner svg{width:80px;height:80px;stroke:#137a49}
+p{margin:12px 0}button{display:block;width:100%;padding:15px 12px;color:#fff;background:#137a49;border:0;border-radius:12px;font:600 16px system-ui;cursor:pointer;text-align:center;min-height:48px;margin:14px 0}
+button:disabled{cursor:default;opacity:.52}button.secondary{background:white;color:#137a49;border:1px solid #9ebdac}
+#status{padding:12px;border-radius:12px;background:#edf5ef;overflow-wrap:anywhere;font-size:14px;min-height:48px}#status[data-kind="error"]{background:#fff0ee;color:#972d25}#status[data-kind="success"]{background:#e6f6ea;color:#19653a}
+small{display:block;color:#60766b;font-size:13px;margin-top:16px}button[hidden]{display:none}
+</style>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+</head>
+<body>
+<main>
+<header>社團活動 ・ 出席管理</header>
+<h1>掃描活動 QR Code</h1>
+<div class="scanner" aria-hidden="true">
+<svg viewBox="0 0 80 80" fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+ <path d="M8 26V8h18M54 8h18v18M72 54v18H54M26 72H8V54"/>
+ <rect x="22" y="22" width="13" height="13" rx="2"/><rect x="45" y="22" width="13" height="13" rx="2"/><rect x="22" y="45" width="13" height="13" rx="2"/>
+ <path d="M45 45h7v7h6v6H45v-6M8 40h64"/>
+</svg>
+</div>
+<p>請將手機對準活動現場的專屬 QR Code。掃描後將開啟原本的簽到系統。</p>
+<div id="status" role="status" aria-live="polite" data-kind="info">正在啟動 LINE 掃描功能…</div>
+<button id="scan" type="button" disabled>開啟 QR Code 掃描器</button>
+<button id="continue" type="button" hidden>前往活動簽到</button>
+<button id="back" type="button" class="secondary" hidden>返回 LINE 聊天室</button>
+<small>相機需要你的授權。只接受本社團的活動簽到網址；不會保存照片、掃描內容或 LINE 帳號資料。若無法開啟掃描器，可直接使用手機相機掃描現場 QR Code。</small>
+</main>
+<script id="scanner-code">
+'use strict';
+
+// ===== 只需要設定下列一項：到 LINE Developers 取得 LIFF ID 並貼上 =====
+const LIFF_ID = '請貼上你的_LIFF_ID';
+// 已依你提供的原本 Apps Script 部署網址填寫；如日後變更部署，請一起更新。
+const GAS_WEB_APP_URL = 'https://script.google.com/a/macros/toolsbiotech.com/s/AKfycbzOhwyMh-xtgceAeAJBSztZHy1xgTc_l9SpkQ9FaFePfrzcuM_ZF4oyXjwOHv4sLrQN/exec';
+// true：LINE 內準備完成時嘗試立即啟動掃描；若裝置限制自動啟動，仍可點按鈕。
+const AUTO_SCAN = true;
+// =======================================================================
+
+/** 專用 URL 白名單：只允許設定的 GAS 路徑、單一 64 位 event，不允許 redirect 或 mode。 */
+function parseEventUrl(raw, baseUrl) {
+  if (typeof raw !== 'string' || raw.length > 2048) return null;
+  try {
+    const base = new URL(baseUrl);
+    const candidate = new URL(raw.trim());
+    const validGasPath = /^\/(?:a\/macros\/[A-Za-z0-9.-]+|macros)\/s\/[A-Za-z0-9_-]+\/exec$/;
+    if (base.protocol !== 'https:' || base.hostname !== 'script.google.com' ||
+        base.port || base.username || base.password || base.search || base.hash ||
+        !validGasPath.test(base.pathname)) return null;
+    if (candidate.origin !== base.origin || candidate.pathname !== base.pathname ||
+        candidate.username || candidate.password || candidate.hash) return null;
+    const entries = [...candidate.searchParams.entries()];
+    if (entries.length !== 1 || entries[0][0] !== 'event' ||
+        !/^[a-f0-9]{64}$/.test(entries[0][1])) return null;
+    // 重建目標，永遠不把原始掃描內容直接作為跳轉網址。
+    return base.href + '?event=' + encodeURIComponent(entries[0][1]);
+  } catch (_) { return null; }
+}
+let ready = false, busy = false, scannedUrl = null, inClient = false;
+const statusEl=document.getElementById('status'), scanBtn=document.getElementById('scan');
+const continueBtn=document.getElementById('continue'), backBtn=document.getElementById('back');
+function status(message, kind='info') {
+  statusEl.textContent = message; statusEl.dataset.kind = kind;
+}
+function updateButtons() {
+  scanBtn.disabled = !ready || busy;
+  continueBtn.hidden = !scannedUrl;
+  continueBtn.disabled = busy;
+  backBtn.hidden = !inClient;
+  scanBtn.textContent = busy?'掃描中…':'開啟 QR Code 掃描器';
+}
+function openAttendance() {
+  if (!scannedUrl) return;
+  // 活動頁沿用既有 LINE OAuth，官方文件說明不宜直接在 LIFF browser 呼叫 LINE Login OAuth。
+  // 因此 LINE 內開外部瀏覽器；不在 LINE 內則直接以目前瀏覽器打開。
+  try {
+    if (inClient) {
+      liff.openWindow({url:scannedUrl,external:true});
+      status('已找到活動。若未自動跳轉，請點「前往活動簽到」。','success');
+    } else window.location.assign(scannedUrl);
+  } catch (_) {
+    status('無法自動開啟，請重新點選「前往活動簽到」。或使用手機相機掃描現場 QR Code。','error');
+  }
+}
+async function scan() {
+  if (!ready || busy) return;
+  busy = true; scannedUrl = null; status('請允許相機權限，並對準活動 QR Code。'); updateButtons();
+  try {
+    if (typeof liff.scanCodeV2 !== 'function') throw new Error('scanner not available');
+    const result=await liff.scanCodeV2();
+    if (!result || !result.value) {
+      status('掃描已取消，請再次點擊掃描按鈕。'); return;
+    }
+    const url=parseEventUrl(result.value,GAS_WEB_APP_URL);
+    if (!url) {
+      status('此 QR Code 不是本社團的有效活動連結，請掃描管理員在現場提供的活動 QR Code。','error'); return;
+    }
+    scannedUrl=url;
+    status('已辨識活動連結，正在開啟簽到網頁…','success');
+    openAttendance(); // 開啟失敗時保留可手動重試的按鈕。
+  } catch (_) {
+    status('掃描未完成。請重新點擊掃描並允許相機權限；若裝置不支援，直接使用手機相機掃描現場 QR Code。','error');
+  } finally {
+    busy=false; updateButtons();
+  }
+}
+async function start() {
+  if (!/^\d+-[A-Za-z0-9_-]+$/.test(LIFF_ID)) {
+    status('尚未設定 LIFF ID，請通知管理員。','error'); return;
+  }
+  if (!parseEventUrl(GAS_WEB_APP_URL+'?event='+'a'.repeat(64),GAS_WEB_APP_URL)) {
+    status('簽到系統網址設定錯誤，請通知管理員。','error'); return;
+  }
+  if (!window.liff) {
+    status('無法載入 LINE 掃描服務。請重新開啟此頁，或直接使用手機相機掃描。','error'); return;
+  }
+  try {
+    // 不更改網址或讀取 OAuth 內容，等待官方 SDK 初始化完成。
+    await liff.init({liffId:LIFF_ID});
+    inClient=liff.isInClient();
+    ready=true; updateButtons(); status('準備完成，請掃描活動現場 QR Code。');
+    if (AUTO_SCAN && inClient) await scan();
+  } catch (_) {
+    status('LINE 掃描服務啟動失敗。請確認 LIFF 的 Endpoint URL、Full、Scan QR 設定，或用手機相機掃描。','error');
+  }
+}
+scanBtn.addEventListener('click',scan);
+continueBtn.addEventListener('click',openAttendance);
+backBtn.addEventListener('click',()=>{ if(inClient) liff.closeWindow(); });
+start();
+</script>
+</body>
+</html>
